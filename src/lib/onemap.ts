@@ -236,20 +236,40 @@ async function searchOneMap(searchVal: string): Promise<GeocodeResult | null> {
   const url =
     `${SEARCH_URL}?searchVal=${encodeURIComponent(searchVal)}` +
     `&returnGeom=Y&getAddrDetails=Y&pageNum=1`;
-  // A plain server-side fetch carries no User-Agent at all by default, which
-  // some government endpoints quietly treat differently from a real browser
-  // request (a non-error response with no useful results, rather than an
-  // outright block) — a genuine, if unconfirmed, suspect for a postal code
-  // search coming back empty when the address is plainly real and indexed.
-  // Cheap to rule out, so always sent.
-  const response = await fetch(url, {
-    headers: {
-      Accept: "application/json",
-      "User-Agent":
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    },
-  });
-  if (!response.ok) return null;
+
+  // Per third-party documentation of OneMap's current Search API (not
+  // independently confirmed against OneMap's own docs, which this codebase
+  // has no network access to check — see `geocodeAddress`'s doc comment
+  // below for the caveat), it requires the same bearer-token auth the
+  // routing API already needs here. If accurate, that's the real root
+  // cause behind an "every address I try fails, regardless of how it's
+  // written" report: no amount of query-variant retrying could ever fix a
+  // request that gets rejected before the query string is even looked at.
+  // Reuses the exact token the routing functions above already fetch/cache,
+  // rather than a second auth path.
+  const token = await getToken();
+  if (!token) {
+    console.log(
+      "[onemap] searching with no token — OneMap's Search API now requires one; " +
+        "set ONEMAP_EMAIL/ONEMAP_PASSWORD or every search will keep failing regardless of the address."
+    );
+  }
+
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    // A plain server-side fetch carries no User-Agent at all by default,
+    // which some government endpoints quietly treat differently from a real
+    // browser request — cheap to rule out, so always sent.
+    "User-Agent":
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const response = await fetch(url, { headers });
+  if (!response.ok) {
+    console.log(`[onemap] search fetch returned ${response.status} for "${searchVal}"`);
+    return null;
+  }
 
   const json = (await response.json()) as OneMapSearchResponse;
   // The first result isn't always the usable one (occasionally a geometry-
@@ -350,9 +370,26 @@ export function extractPostalCode(input: string): string | null {
 
 /**
  * Turns an address or postal code into coordinates, so adding a place never
- * requires typing latitude/longitude by hand. This is OneMap's public
- * search endpoint — no auth token needed, unlike routing — so it works even
- * without ONEMAP_EMAIL/ONEMAP_PASSWORD configured.
+ * requires typing latitude/longitude by hand.
+ *
+ * This used to be documented here as "OneMap's public search endpoint — no
+ * auth token needed, unlike routing." Third-party documentation of OneMap's
+ * current Search API describes it as requiring the same bearer-token auth
+ * the routing API already needs — this codebase has no network access to
+ * check that directly against OneMap's own docs, so take it as the most
+ * likely explanation, not a confirmed one. If accurate, it's the real root
+ * cause behind an "every address I try fails, no matter how I write it"
+ * report: a raw-string parsing issue would only ever explain *some*
+ * addresses failing, never literally all of them regardless of formatting.
+ * `searchOneMap` now fetches and sends that token the same way the routing
+ * functions above do — without ONEMAP_EMAIL/ONEMAP_PASSWORD configured,
+ * every search still can't work, the same as before this change, except it
+ * now logs exactly why instead of failing silently. Configuring those two
+ * env vars (see "OneMap (optional)" below) is the one thing address
+ * geocoding actually needs that routing/walk-times don't strictly require
+ * (they degrade to a haversine estimate without it; geocoding has no
+ * equivalent fallback of its own beyond the map pin-drop/manual-coordinates
+ * UI in `PlaceForm`).
  *
  * Tries every variant `searchVariants` derives from the input, in order,
  * and returns the first one that resolves — a single raw-string search (the
