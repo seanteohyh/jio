@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import useSWR from "swr";
 import {
@@ -11,7 +11,10 @@ import {
   Field,
   inputClass,
 } from "@/components/ui";
-import { BUDGET_TIERS } from "@/lib/constants";
+import { CloseIcon } from "@/components/icons";
+import MapView from "@/components/MapView";
+import { useDialogFocus } from "@/lib/useDialogFocus";
+import { BUDGET_TIERS, DEFAULT_OFFICE } from "@/lib/constants";
 import {
   formatCuisine,
   grabFoodSearchUrl,
@@ -54,13 +57,19 @@ export default function PlaceForm({
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(
     place ? { lat: place.lat, lng: place.lng } : null
   );
-  const [locatedVia, setLocatedVia] = useState<"geocoded" | "gps" | "manual" | null>(
-    null
-  );
+  const [locatedVia, setLocatedVia] = useState<
+    "geocoded" | "gps" | "manual" | "pin" | null
+  >(null);
   const [manualCoordsOpen, setManualCoordsOpen] = useState(false);
   const [manualLat, setManualLat] = useState("");
   const [manualLng, setManualLng] = useState("");
   const [manualCoordsError, setManualCoordsError] = useState<string | null>(null);
+  const [pinDropOpen, setPinDropOpen] = useState(false);
+  const [droppedPin, setDroppedPin] = useState<{ lat: number; lng: number } | null>(
+    null
+  );
+  const pinDialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(pinDropOpen, pinDialogRef, () => setPinDropOpen(false));
   const [cuisine, setCuisine] = useState<string[]>(place?.cuisine ?? []);
   const [customCuisineTags, setCustomCuisineTags] = useState<string[]>(
     place?.custom_cuisine_tags ?? []
@@ -202,6 +211,25 @@ export default function PlaceForm({
     setManualCoordsOpen(false);
   };
 
+  // The friendlier version of the same last resort — the Jio ballot-
+  // builder's own "Location" area picker already has a "Drop a pin" tab
+  // backed by this exact `MapView`/`pinDropMode` combination (`AreaPicker`),
+  // so this reuses it rather than asking a host to go find coordinates
+  // somewhere else and type them in by hand.
+  const openPinDrop = () => {
+    setDroppedPin(null);
+    setPinDropOpen(true);
+  };
+
+  const usePin = () => {
+    if (!droppedPin) return;
+    setCoords(droppedPin);
+    setLocatedVia("pin");
+    setError(null);
+    setManualCoordsOpen(false);
+    setPinDropOpen(false);
+  };
+
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     setError(null);
@@ -324,17 +352,26 @@ export default function PlaceForm({
           <p className="text-sage text-xs">Using the coordinates you entered ✓</p>
         )}
 
+        {locatedVia === "pin" && (
+          <p className="text-sage text-xs">Using the pin you dropped ✓</p>
+        )}
+
         {error && !coords && address.trim() && (
           <div className="border-line bg-paper space-y-2 rounded-lg border p-2.5">
             {!manualCoordsOpen ? (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => setManualCoordsOpen(true)}
-              >
-                Enter coordinates manually instead
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" onClick={openPinDrop}>
+                  Drop a pin on the map instead
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setManualCoordsOpen(true)}
+                >
+                  Enter coordinates manually
+                </Button>
+              </div>
             ) : (
               <>
                 <p className="text-ink text-xs">
@@ -358,11 +395,70 @@ export default function PlaceForm({
                   />
                 </div>
                 {manualCoordsError && <ErrorNote>{manualCoordsError}</ErrorNote>}
-                <Button type="button" size="sm" onClick={useManualCoords}>
-                  Use these coordinates
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button type="button" size="sm" onClick={useManualCoords}>
+                    Use these coordinates
+                  </Button>
+                  <button
+                    type="button"
+                    onClick={() => setManualCoordsOpen(false)}
+                    className="text-stone text-xs underline"
+                  >
+                    Back
+                  </button>
+                </div>
               </>
             )}
+          </div>
+        )}
+
+        {pinDropOpen && (
+          <div
+            className="fixed inset-0 z-[60] flex items-end justify-center bg-black/40 p-4 md:items-center"
+            onClick={() => setPinDropOpen(false)}
+          >
+            <div
+              ref={pinDialogRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label="Drop a pin"
+              onClick={(e) => e.stopPropagation()}
+              className="bg-paper w-full max-w-md rounded-2xl p-4"
+              style={{ boxShadow: "var(--shadow-sm)" }}
+            >
+              <div className="mb-3 flex items-center justify-between">
+                <h3 className="text-ink text-sm font-semibold">Drop a pin</h3>
+                <button
+                  type="button"
+                  onClick={() => setPinDropOpen(false)}
+                  aria-label="Close"
+                  className="text-stone hover:text-ink p-1"
+                >
+                  <CloseIcon className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="h-64 overflow-hidden rounded-xl">
+                <MapView
+                  office={DEFAULT_OFFICE}
+                  places={[]}
+                  pinDropMode
+                  droppedPin={droppedPin}
+                  onPinDrop={(lat, lng) => setDroppedPin({ lat, lng })}
+                />
+              </div>
+              <p className="text-stone mt-2 text-xs">
+                Tap anywhere on the map to place a pin, right on the building.
+              </p>
+              <Button
+                type="button"
+                className="mt-2 w-full"
+                disabled={!droppedPin}
+                onClick={usePin}
+              >
+                Use this spot
+              </Button>
+            </div>
           </div>
         )}
 
