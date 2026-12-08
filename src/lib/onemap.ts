@@ -236,11 +236,26 @@ async function searchOneMap(searchVal: string): Promise<GeocodeResult | null> {
   const url =
     `${SEARCH_URL}?searchVal=${encodeURIComponent(searchVal)}` +
     `&returnGeom=Y&getAddrDetails=Y&pageNum=1`;
-  const response = await fetch(url);
+  // A plain server-side fetch carries no User-Agent at all by default, which
+  // some government endpoints quietly treat differently from a real browser
+  // request (a non-error response with no useful results, rather than an
+  // outright block) — a genuine, if unconfirmed, suspect for a postal code
+  // search coming back empty when the address is plainly real and indexed.
+  // Cheap to rule out, so always sent.
+  const response = await fetch(url, {
+    headers: {
+      Accept: "application/json",
+      "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    },
+  });
   if (!response.ok) return null;
 
   const json = (await response.json()) as OneMapSearchResponse;
-  const top = json.results?.[0];
+  // The first result isn't always the usable one (occasionally a geometry-
+  // less stub sorts ahead of a real match) — take the first that actually
+  // carries coordinates rather than giving up on `results[0]` alone.
+  const top = json.results?.find((r) => r.LATITUDE && r.LONGITUDE);
   if (!top?.LATITUDE || !top?.LONGITUDE) return null;
 
   const lat = Number(top.LATITUDE);
@@ -252,6 +267,63 @@ async function searchOneMap(searchVal: string): Promise<GeocodeResult | null> {
     lng,
     address: top.ADDRESS || [top.BLK_NO, top.ROAD_NAME].filter(Boolean).join(" ") || searchVal,
   };
+}
+
+/**
+ * Strips a unit/floor marker ("#01-54", "#B1-23") and anything in
+ * parentheses from a free-form address. OneMap's road/block index has no
+ * notion of a unit number at all, so leaving one in only gives its elastic
+ * search more noise to trip over — distinct from the postal code, which the
+ * index is built around and matches reliably on its own.
+ */
+function stripUnitMarkers(input: string): string {
+  return input
+    .replace(/#\s*[a-z0-9]+\s*-\s*[a-z0-9]+/gi, "")
+    .replace(/\([^)]*\)/g, "")
+    .replace(/\s+,/g, ",")
+    .replace(/\s*,\s*,+/g, ",")
+    .replace(/\s{2,}/g, " ")
+    .trim()
+    .replace(/^,+|,+$/g, "")
+    .trim();
+}
+
+/**
+ * Every search string worth trying for one input address, broadest/most
+ * reliable first, deduplicated. A single raw-string search is exactly what
+ * used to run here, and it fails more often than the address itself being
+ * genuinely unindexed would predict — a full address pasted from Google or
+ * Apple Maps (e.g. "NYO Pasta, 93 Lor 4 Toa Payoh, #01-54, Singapore
+ * 310093") opens with a business-name prefix OneMap's own index has no
+ * entry for, carries a unit number its road/block index doesn't model, and
+ * sometimes the comma-separated pieces alone trip up its elastic search —
+ * any one of which can come back empty even though the building is
+ * genuinely indexed under its own block number and road name. Each variant
+ * below only narrows the input, never invents one, so a bare postal code —
+ * the single most reliable query this index takes — is still tried first
+ * whenever the input carries one.
+ */
+export function searchVariants(input: string): string[] {
+  const trimmed = input.trim();
+  const variants: string[] = [];
+  const add = (candidate: string) => {
+    const t = candidate.trim();
+    if (t && !variants.includes(t)) variants.push(t);
+  };
+
+  const postalCode = extractPostalCode(trimmed);
+  if (postalCode) add(postalCode);
+
+  const cleaned = stripUnitMarkers(trimmed);
+  add(cleaned);
+  add(trimmed);
+
+  // The real block/road/postal address usually starts right after a leading
+  // "<business name>, " segment OneMap's index has nothing to match against.
+  const commaIndex = cleaned.indexOf(",");
+  if (commaIndex > -1) add(cleaned.slice(commaIndex + 1));
+
+  return variants;
 }
 
 /** Matches a 6-digit Singapore postal code, optionally prefixed with a
@@ -282,32 +354,32 @@ export function extractPostalCode(input: string): string | null {
  * search endpoint — no auth token needed, unlike routing — so it works even
  * without ONEMAP_EMAIL/ONEMAP_PASSWORD configured.
  *
- * A full address pasted from Google Maps (e.g. "Paragon, 290 Orchard Rd,
- * #04-31, Singapore 238859") often has a business-name prefix and unit
- * number OneMap's road/block index can't parse as one blob, so a raw search
- * on it can come back empty. When a 6-digit postal code is present in the
- * input, search on that first — a bare postal code is a precise,
- * near-unambiguous lookup that resolves reliably — falling back to the raw
- * full-string search (today's behaviour) only when no code is found.
+ * Tries every variant `searchVariants` derives from the input, in order,
+ * and returns the first one that resolves — a single raw-string search (the
+ * original behaviour here) gives up the moment one framing of the address
+ * trips up OneMap's elastic search, even when a plainer framing of the
+ * exact same building would have matched fine.
  *
- * Returns `null` on no match or any network failure, same "degrade rather
- * than throw" spirit as the rest of this file — the caller decides what a
- * failed lookup means (ask for a more specific address, or fall back to
- * "use my current location").
+ * Returns `null` only once every variant has come back empty or failed —
+ * same "degrade rather than throw" spirit as the rest of this file, and one
+ * variant's network error doesn't sink the ones still queued behind it. The
+ * caller decides what a fully failed lookup means (ask for a more specific
+ * address, fall back to "use my current location", or let the host type
+ * coordinates directly).
  */
 export async function geocodeAddress(query: string): Promise<GeocodeResult | null> {
   const trimmed = query.trim();
   if (!trimmed) return null;
 
-  try {
-    const postalCode = extractPostalCode(trimmed);
-    if (postalCode) {
-      const byPostal = await searchOneMap(postalCode);
-      if (byPostal) return byPostal;
+  for (const variant of searchVariants(trimmed)) {
+    try {
+      const result = await searchOneMap(variant);
+      if (result) return result;
+    } catch {
+      // Try the next variant — one malformed/rejected query shouldn't sink
+      // the rest.
     }
-
-    return await searchOneMap(trimmed);
-  } catch {
-    return null;
   }
+
+  return null;
 }
