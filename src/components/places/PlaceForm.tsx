@@ -54,7 +54,13 @@ export default function PlaceForm({
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(
     place ? { lat: place.lat, lng: place.lng } : null
   );
-  const [locatedVia, setLocatedVia] = useState<"geocoded" | "gps" | null>(null);
+  const [locatedVia, setLocatedVia] = useState<"geocoded" | "gps" | "manual" | null>(
+    null
+  );
+  const [manualCoordsOpen, setManualCoordsOpen] = useState(false);
+  const [manualLat, setManualLat] = useState("");
+  const [manualLng, setManualLng] = useState("");
+  const [manualCoordsError, setManualCoordsError] = useState<string | null>(null);
   const [cuisine, setCuisine] = useState<string[]>(place?.cuisine ?? []);
   const [customCuisineTags, setCustomCuisineTags] = useState<string[]>(
     place?.custom_cuisine_tags ?? []
@@ -167,6 +173,33 @@ export default function PlaceForm({
       () =>
         setError("Could not get your location — try the address field instead")
     );
+  };
+
+  // The last resort when neither OneMap nor GPS can place it: every address
+  // search OneMap's elastic index takes has already been tried (see
+  // `searchVariants` in `src/lib/onemap.ts`) by the time this becomes
+  // reachable, so an address that still fails here is an address this
+  // index genuinely has no record for — rare, but not nothing, and nothing
+  // about that should mean the place can't be saved at all. Google Maps
+  // shows a pair of coordinates in its own search bar the moment you
+  // long-press a pin, which is the easiest way for a host standing in front
+  // of the place (or looking at it on Maps) to get exact numbers by hand.
+  const useManualCoords = () => {
+    setManualCoordsError(null);
+    const lat = Number(manualLat.trim());
+    const lng = Number(manualLng.trim());
+    if (!manualLat.trim() || !manualLng.trim() || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+      setManualCoordsError("Enter both numbers, e.g. 1.3345, 103.8565");
+      return;
+    }
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      setManualCoordsError("That doesn't look like a valid latitude/longitude pair");
+      return;
+    }
+    setCoords({ lat, lng });
+    setLocatedVia("manual");
+    setError(null);
+    setManualCoordsOpen(false);
   };
 
   const submit = async (event: React.FormEvent) => {
@@ -285,6 +318,52 @@ export default function PlaceForm({
           <p className="text-sage text-xs">
             Using your current location ✓
           </p>
+        )}
+
+        {locatedVia === "manual" && (
+          <p className="text-sage text-xs">Using the coordinates you entered ✓</p>
+        )}
+
+        {error && !coords && address.trim() && (
+          <div className="border-line bg-paper space-y-2 rounded-lg border p-2.5">
+            {!manualCoordsOpen ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setManualCoordsOpen(true)}
+              >
+                Enter coordinates manually instead
+              </Button>
+            ) : (
+              <>
+                <p className="text-ink text-xs">
+                  Long-press the place&apos;s pin in Google Maps — it shows the
+                  exact coordinates right in the search bar, ready to copy.
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    value={manualLat}
+                    onChange={(e) => setManualLat(e.target.value)}
+                    className={inputClass}
+                    placeholder="Latitude, e.g. 1.3345"
+                    inputMode="decimal"
+                  />
+                  <input
+                    value={manualLng}
+                    onChange={(e) => setManualLng(e.target.value)}
+                    className={inputClass}
+                    placeholder="Longitude, e.g. 103.8565"
+                    inputMode="decimal"
+                  />
+                </div>
+                {manualCoordsError && <ErrorNote>{manualCoordsError}</ErrorNote>}
+                <Button type="button" size="sm" onClick={useManualCoords}>
+                  Use these coordinates
+                </Button>
+              </>
+            )}
+          </div>
         )}
 
         {addressChanged && !coords && (
