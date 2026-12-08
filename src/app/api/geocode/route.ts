@@ -17,9 +17,20 @@ export async function GET(request: NextRequest) {
 
     const result = await geocodeAddress(q);
     if (!result) {
+      // Per explicit instruction, once the OneMap bearer-token fix (PR
+      // #124) shipped: if lookup still fails after that, say so plainly
+      // rather than keep presenting this as an ordinary "try a more
+      // specific address" case — three rounds of fixes (query-variant
+      // retrying, a pin-drop/manual-coordinates fallback, then the auth
+      // fix) landed without anyone able to confirm against the real
+      // OneMap API or the real deployment that it's actually resolved.
+      // "Drop a pin on the map instead" / "Enter coordinates manually"
+      // still work regardless — they never depended on this lookup at
+      // all — so adding a place is never actually blocked by this.
       return json({
         result: null,
-        message: "Couldn't find that — try a more specific address or postal code.",
+        message:
+          "Claude has failed and isn't able to solve this issue. Will revamp this another time.",
       });
     }
 
